@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import tkinter as tk
@@ -76,10 +77,12 @@ class Mazda2DiscBurnerApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.ui_font = choose_ui_font(root)
-        self.root.title("Mazda 2 (2015) Disc Burner Pro — MZD Connect Mod Edition")
+        self.root.title("Mazda 2 Disc Burner Pro — MZD Connect Mod Edition")
         self.root.geometry("1120x840")
-        self.root.minsize(960, 740)
+        self.root.minsize(980, 760)
         self.root.configure(bg=C_BG)
+        self._logo_img: Optional[tk.PhotoImage] = None
+        self._apply_app_icon()
 
         self.items: List[MediaItem] = []
         self.drives: List[OpticalDrive] = []
@@ -126,6 +129,25 @@ class Mazda2DiscBurnerApp:
             self.root.after(450, self._prompt_missing_components)
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _asset_path(self, rel: str) -> Path:
+        if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+            return Path(sys._MEIPASS) / rel
+        return Path(__file__).resolve().parent / rel
+
+    def _apply_app_icon(self) -> None:
+        try:
+            ico = self._asset_path("assets/app_icon.ico")
+            if ico.exists():
+                self.root.iconbitmap(default=str(ico))
+        except Exception:
+            pass
+        try:
+            png = self._asset_path("assets/app_logo_40.png")
+            if png.exists():
+                self._logo_img = tk.PhotoImage(file=str(png))
+        except Exception:
+            self._logo_img = None
 
     def _f(self, size: int = 9, weight: str = "normal") -> tuple:
         if weight == "bold":
@@ -243,7 +265,21 @@ class Mazda2DiscBurnerApp:
             troughcolor="#E2E8F0",
             background="#0D9488",
             borderwidth=0,
-            thickness=10,
+            thickness=12,
+        )
+        style.configure(
+            "CapWarn.Horizontal.TProgressbar",
+            troughcolor="#FEF3C7",
+            background="#D97706",
+            borderwidth=0,
+            thickness=12,
+        )
+        style.configure(
+            "CapDanger.Horizontal.TProgressbar",
+            troughcolor="#FEE2E2",
+            background="#DC2626",
+            borderwidth=0,
+            thickness=12,
         )
 
     def _card(self, parent, title: str, pack_side: str = "top", fill: str = "x", expand: bool = False) -> tk.Frame:
@@ -259,8 +295,14 @@ class Mazda2DiscBurnerApp:
         header = tk.Frame(self.root, bg=C_HEADER)
         header.pack(side="top", fill="x")
 
-        h_left = tk.Frame(header, bg=C_HEADER)
-        h_left.pack(side="top", fill="x", padx=14, pady=(8, 4))
+        h_top = tk.Frame(header, bg=C_HEADER)
+        h_top.pack(side="top", fill="x", padx=14, pady=(9, 6))
+
+        if self._logo_img is not None:
+            tk.Label(h_top, image=self._logo_img, bg=C_HEADER, bd=0).pack(side="left", padx=(0, 10))
+
+        h_left = tk.Frame(h_top, bg=C_HEADER)
+        h_left.pack(side="left", fill="x", expand=True)
 
         title_row = tk.Frame(h_left, bg=C_HEADER)
         title_row.pack(anchor="w", fill="x")
@@ -291,10 +333,10 @@ class Mazda2DiscBurnerApp:
         ).pack(side="left", padx=(8, 0), pady=(2, 0))
         tk.Label(
             title_row,
-            text="v1.4.2",
+            text="v1.5.0",
             bg=C_HEADER,
             fg="#64748B",
-            font=self._f(8),
+            font=self._f(8, "bold"),
         ).pack(side="right", padx=(6, 0))
 
         tk.Label(
@@ -309,12 +351,12 @@ class Mazda2DiscBurnerApp:
         h_bar.pack(side="top", fill="x")
         bar_inner = tk.Frame(h_bar, bg="#1E293B")
         bar_inner.pack(side="left", padx=14)
-        ttk.Button(bar_inner, text="Mở dự án", style="Header.TButton", command=self._open_project).pack(side="left", padx=(0, 5))
-        ttk.Button(bar_inner, text="Lưu dự án (Ctrl+S)", style="Header.TButton", command=self._save_project_quick).pack(side="left", padx=(0, 5))
-        ttk.Button(bar_inner, text="Lưu thành...", style="Header.TButton", command=self._save_project_as).pack(side="left", padx=(0, 12))
-        ttk.Button(bar_inner, text="Dọn cache chuyển đổi", style="Header.TButton", command=self._clear_conversion_cache).pack(side="left", padx=(0, 12))
-        ttk.Button(bar_inner, text="Kiểm tra / Cài đặt", style="Header.TButton", command=self._open_env_dialog).pack(side="left", padx=(0, 5))
-        ttk.Button(bar_inner, text="Hướng dẫn", style="Header.TButton", command=self._open_guide_dialog).pack(side="left")
+        ttk.Button(bar_inner, text="📂 Mở dự án", style="Header.TButton", command=self._open_project).pack(side="left", padx=(0, 5))
+        ttk.Button(bar_inner, text="💾 Lưu dự án (Ctrl+S)", style="Header.TButton", command=self._save_project_quick).pack(side="left", padx=(0, 5))
+        ttk.Button(bar_inner, text="📝 Lưu thành...", style="Header.TButton", command=self._save_project_as).pack(side="left", padx=(0, 12))
+        ttk.Button(bar_inner, text="🧹 Dọn cache", style="Header.TButton", command=self._clear_conversion_cache).pack(side="left", padx=(0, 12))
+        ttk.Button(bar_inner, text="⚙ Kiểm tra / Cài đặt", style="Header.TButton", command=self._open_env_dialog).pack(side="left", padx=(0, 5))
+        ttk.Button(bar_inner, text="? Hướng dẫn", style="Header.TButton", command=self._open_guide_dialog).pack(side="left")
 
         # ---- BOTTOM STATUS BAR ----
         status_bar = tk.Frame(self.root, bg="#E2E8F0", height=24)
@@ -375,7 +417,7 @@ class Mazda2DiscBurnerApp:
         self.drive_combo.pack(side="left", padx=(6, 6))
         self.drive_combo.bind("<<ComboboxSelected>>", lambda e: self._clear_media_info())
         ttk.Button(drow, text="Quét lại ổ", command=self._refresh_drives).pack(side="left", padx=(0, 4))
-        self.btn_inspect = ttk.Button(drow, text="Kiểm tra đĩa trong ổ", command=self._inspect_current_disc)
+        self.btn_inspect = ttk.Button(drow, text="🔍 Kiểm tra đĩa", command=self._inspect_current_disc)
         self.btn_inspect.pack(side="left", padx=(0, 14))
 
         ttk.Label(drow, text="Tốc độ ghi:").pack(side="left")
@@ -399,17 +441,17 @@ class Mazda2DiscBurnerApp:
 
         brow = ttk.Frame(action_card)
         brow.pack(fill="x")
-        self.btn_stage = ttk.Button(brow, text="Xuất thư mục (USB)", command=self._start_export_folder)
+        self.btn_stage = ttk.Button(brow, text="📁 Xuất thư mục (USB)", command=self._start_export_folder)
         self.btn_stage.pack(side="left", padx=(0, 5))
-        self.btn_iso = ttk.Button(brow, text="Tạo .ISO", command=self._start_create_iso)
+        self.btn_iso = ttk.Button(brow, text="💿 Tạo .ISO", command=self._start_create_iso)
         self.btn_iso.pack(side="left", padx=(0, 8))
         self.btn_burn_folder = ttk.Button(brow, text="Ghi từ thư mục sẵn", command=self._start_burn_existing_folder)
         self.btn_burn_folder.pack(side="left", padx=(0, 5))
         self.btn_burn_iso = ttk.Button(brow, text="Ghi từ file .ISO sẵn", command=self._start_burn_existing_iso)
         self.btn_burn_iso.pack(side="left", padx=(0, 8))
-        self.btn_cancel = ttk.Button(brow, text="Hủy / Dừng", style="Danger.TButton", state="disabled", command=self._request_cancel)
+        self.btn_cancel = ttk.Button(brow, text="⏹ Hủy", style="Danger.TButton", state="disabled", command=self._request_cancel)
         self.btn_cancel.pack(side="left", padx=(0, 6))
-        self.btn_burn = ttk.Button(brow, text="Ghi đĩa từ danh sách", style="Primary.TButton", command=self._start_burn_disc)
+        self.btn_burn = ttk.Button(brow, text="🔥 Ghi đĩa từ danh sách", style="Primary.TButton", command=self._start_burn_disc)
         self.btn_burn.pack(side="right")
 
         # ---- TOP CARD 1: MODE & ENCODING OPTIONS ----
@@ -485,21 +527,36 @@ class Mazda2DiscBurnerApp:
         files_card = self._card(self.root, "2. Danh sách bài hát & video media", pack_side="top", fill="both", expand=True)
 
         toolbar = ttk.Frame(files_card)
-        toolbar.pack(fill="x", pady=(0, 5))
-        ttk.Button(toolbar, text="+ Thêm file MP3/MP4", command=self._add_files).pack(side="left", padx=(0, 4))
-        ttk.Button(toolbar, text="+ Thêm thư mục", command=self._add_folder).pack(side="left", padx=4)
-        ttk.Button(toolbar, text="Lên", width=6, command=lambda: self._move_item(-1)).pack(side="left", padx=(12, 2))
-        ttk.Button(toolbar, text="Xuống", width=6, command=lambda: self._move_item(1)).pack(side="left", padx=2)
-        ttk.Button(toolbar, text="Xóa chọn", command=self._remove_selected).pack(side="left", padx=(12, 4))
+        toolbar.pack(side="top", fill="x", pady=(0, 5))
+        ttk.Button(toolbar, text="＋ Thêm file MP3/MP4", command=self._add_files).pack(side="left", padx=(0, 4))
+        ttk.Button(toolbar, text="📁 Thêm thư mục", command=self._add_folder).pack(side="left", padx=4)
+        ttk.Button(toolbar, text="▲ Lên", width=7, command=lambda: self._move_item(-1)).pack(side="left", padx=(12, 2))
+        ttk.Button(toolbar, text="▼ Xuống", width=8, command=lambda: self._move_item(1)).pack(side="left", padx=2)
+        ttk.Button(toolbar, text="✕ Xóa chọn", command=self._remove_selected).pack(side="left", padx=(12, 4))
         ttk.Button(toolbar, text="Xóa hết", command=self._clear_all).pack(side="left", padx=4)
 
+        # Pack capacity bar with side="bottom" BEFORE tree_container so it is ALWAYS VISIBLE!
+        cap_row = ttk.Frame(files_card)
+        cap_row.pack(side="bottom", fill="x", pady=(6, 0))
+        ttk.Label(cap_row, text="Dung lượng đĩa:", style="Muted.TLabel").pack(side="left", padx=(0, 8))
+        self.cap_progress = ttk.Progressbar(
+            cap_row,
+            orient="horizontal",
+            mode="determinate",
+            maximum=100,
+            style="Cap.Horizontal.TProgressbar",
+        )
+        self.cap_progress.pack(side="left", fill="x", expand=True, padx=(0, 12))
+        self.capacity_label = ttk.Label(cap_row, textvariable=self.capacity_text_var, font=self._f(9, "bold"))
+        self.capacity_label.pack(side="right")
+
         tree_container = tk.Frame(files_card, bg=C_BORDER, bd=1, relief="flat")
-        tree_container.pack(fill="both", expand=True)
+        tree_container.pack(side="top", fill="both", expand=True)
         tree_inner = ttk.Frame(tree_container)
         tree_inner.pack(fill="both", expand=True, padx=1, pady=1)
 
         cols = ("idx", "name", "type", "duration", "est_size")
-        self.tree = ttk.Treeview(tree_inner, columns=cols, show="headings", selectmode="extended", height=7)
+        self.tree = ttk.Treeview(tree_inner, columns=cols, show="headings", selectmode="extended", height=6)
         self.tree.tag_configure("odd", background="#FFFFFF")
         self.tree.tag_configure("even", background="#F8FAFC")
         self.tree.heading("idx", text="#")
@@ -518,19 +575,6 @@ class Mazda2DiscBurnerApp:
         self.tree.configure(yscrollcommand=vsb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         vsb.pack(side="right", fill="y")
-
-        cap_row = ttk.Frame(files_card)
-        cap_row.pack(fill="x", pady=(6, 0))
-        self.cap_progress = ttk.Progressbar(
-            cap_row,
-            orient="horizontal",
-            mode="determinate",
-            maximum=100,
-            style="Cap.Horizontal.TProgressbar",
-        )
-        self.cap_progress.pack(side="left", fill="x", expand=True, padx=(0, 12))
-        self.capacity_label = ttk.Label(cap_row, textvariable=self.capacity_text_var, font=self._f(9, "bold"))
-        self.capacity_label.pack(side="right")
 
     def _bind_shortcuts(self) -> None:
         self.root.bind("<Control-s>", lambda e: self._save_project_quick())
@@ -1134,6 +1178,12 @@ class Mazda2DiscBurnerApp:
             )
 
         self.capacity_label.configure(foreground=C_DANGER if warn else C_TEXT)
+        if "VƯỢT" in warn:
+            self.cap_progress.configure(style="CapDanger.Horizontal.TProgressbar")
+        elif "SÁT" in warn:
+            self.cap_progress.configure(style="CapWarn.Horizontal.TProgressbar")
+        else:
+            self.cap_progress.configure(style="Cap.Horizontal.TProgressbar")
 
     def _move_item(self, delta: int) -> None:
         sel = self.tree.selection()
