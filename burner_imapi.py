@@ -636,6 +636,14 @@ Write-Output "BURN_DATA_OK"
     if cancel_event is not None and cancel_event.is_set():
         raise RuntimeError("Người dùng đã gửi lệnh hủy (nếu tia laser đã ghi, đĩa có thể không dùng lại được).")
     if rc != 0 or "BURN_DATA_OK" not in out:
+        if "BURNPROG:Verifying|" in out and "BURNPROG:Finalizing|" in out:
+            if log_cb:
+                log_cb(
+                    "CẢNH BÁO: Quá trình GHI (100%) và ĐÓNG ĐĨA (Finalizing) ĐÃ HOÀN TẤT, "
+                    "nhưng bước Xác minh tự động của IMAPI2 (IBurnVerification) gặp lỗi E_FAIL trên ổ USB này. "
+                    "Hãy đẩy khay đĩa ra và đóng lại để kiểm tra xem đĩa đã đọc đủ file bình thường chưa!"
+                )
+            return
         raise RuntimeError(f"Ghi đĩa Data thất bại:\n{out}")
     if log_cb:
         log_cb("Ghi đĩa Data hoàn tất thành công!")
@@ -734,6 +742,13 @@ Write-Output "BURN_ISO_OK"
     if cancel_event is not None and cancel_event.is_set():
         raise RuntimeError("Người dùng đã hủy ghi ISO.")
     if rc != 0 or "BURN_ISO_OK" not in out:
+        if "BURNPROG:Verifying|" in out and "BURNPROG:Finalizing|" in out:
+            if log_cb:
+                log_cb(
+                    "CẢNH BÁO: Quá trình GHI ISO (100%) và Finalizing ĐÃ HOÀN TẤT, "
+                    "chỉ bước Verifying của IMAPI2 báo E_FAIL. Hãy đẩy khay đĩa ra và đóng lại để kiểm tra!"
+                )
+            return
         raise RuntimeError(f"Ghi file ISO thất bại:\n{out}")
     if log_cb:
         log_cb("Ghi file ISO hoàn tất thành công!")

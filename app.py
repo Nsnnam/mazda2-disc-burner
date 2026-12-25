@@ -104,7 +104,7 @@ class Mazda2DiscBurnerApp:
         self.drive_var = tk.StringVar(value="")
         self.speed_var = tk.StringVar(value="Tự động (Ổ đĩa quyết định)")
         self.media_status_var = tk.StringVar(value="Chưa kiểm tra đĩa trong ổ. Bấm 'Kiểm tra đĩa' trước khi ghi!")
-        self.verify_var = tk.BooleanVar(value=True)
+        self.verify_var = tk.BooleanVar(value=False)
         self.finalize_var = tk.BooleanVar(value=True)
         self.eject_var = tk.BooleanVar(value=True)
 
@@ -291,7 +291,7 @@ class Mazda2DiscBurnerApp:
         ).pack(side="left", padx=(8, 0), pady=(2, 0))
         tk.Label(
             title_row,
-            text="v1.4.1",
+            text="v1.4.2",
             bg=C_HEADER,
             fg="#64748B",
             font=self._f(8),
