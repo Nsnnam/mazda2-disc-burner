@@ -291,7 +291,7 @@ class Mazda2DiscBurnerApp:
         ).pack(side="left", padx=(8, 0), pady=(2, 0))
         tk.Label(
             title_row,
-            text="v1.4.0",
+            text="v1.4.1",
             bg=C_HEADER,
             fg="#64748B",
             font=self._f(8),
@@ -1078,9 +1078,10 @@ class Mazda2DiscBurnerApp:
         br = int(self.bitrate_var.get())
         vres = self.video_res_var.get()
         keep_mp4 = self.keep_mp4_var.get()
+        keep_mp3 = self.keep_mp3_var.get()
         for idx, item in enumerate(self.items, start=1):
             kind = f"VIDEO ({item.ext})" if item.has_video else f"AUDIO ({item.codec or item.ext})"
-            est = estimate_item_bytes(item, mode, br, vres, keep_mp4)
+            est = estimate_item_bytes(item, mode, br, vres, keep_mp4, keep_mp3)
             label = f"{item.title} — {item.artist}" if item.artist else item.title
             tag = "even" if idx % 2 == 0 else "odd"
             self.tree.insert(
@@ -1096,8 +1097,9 @@ class Mazda2DiscBurnerApp:
         br = int(self.bitrate_var.get())
         vres = self.video_res_var.get()
         keep_mp4 = self.keep_mp4_var.get()
+        keep_mp3 = self.keep_mp3_var.get()
         total_sec = sum(i.duration_sec for i in self.items)
-        total_bytes = sum(estimate_item_bytes(i, mode, br, vres, keep_mp4) for i in self.items)
+        total_bytes = sum(estimate_item_bytes(i, mode, br, vres, keep_mp4, keep_mp3) for i in self.items)
 
         warn = ""
         if mode == MODE_AUDIO_CD:
@@ -1121,7 +1123,9 @@ class Mazda2DiscBurnerApp:
             label = "4.37 GB (DVD)" if limit == DVD_DATA_MAX_BYTES else "700 MB (CD)"
             pct = min(100.0, (total_bytes / limit) * 100.0)
             self.cap_progress.configure(value=pct)
-            if limit == DVD_DATA_MAX_BYTES and total_bytes > DVD_SAFE_BYTES:
+            if limit == DVD_DATA_MAX_BYTES and total_bytes > DVD_DATA_MAX_BYTES:
+                warn = f" [VƯỢT TRẦN DVD +{format_size(total_bytes - DVD_DATA_MAX_BYTES)}!]"
+            elif limit == DVD_DATA_MAX_BYTES and total_bytes > DVD_SAFE_BYTES:
                 warn = " [SÁT TRẦN DVD — NÊN BỚT FILE!]"
             elif limit == CD_DATA_MAX_BYTES and total_bytes > CD_SAFE_BYTES:
                 warn = " [SÁT TRẦN CD!]"
@@ -1176,14 +1180,25 @@ class Mazda2DiscBurnerApp:
         br = int(self.bitrate_var.get())
         vres = self.video_res_var.get()
         keep_mp4 = self.keep_mp4_var.get()
+        keep_mp3 = self.keep_mp3_var.get()
         total_sec = sum(i.duration_sec for i in self.items)
-        total_bytes = sum(estimate_item_bytes(i, mode, br, vres, keep_mp4) for i in self.items)
+        total_bytes = sum(estimate_item_bytes(i, mode, br, vres, keep_mp4, keep_mp3) for i in self.items)
 
         if mode == MODE_AUDIO_CD and total_sec > CD_AUDIO_MAX_SECONDS:
             return messagebox.askyesno(
                 "Vượt quá 80 phút",
                 f"Tổng thời lượng Audio CD là {format_duration(total_sec)} (> 80 phút). Vẫn tiếp tục?",
             )
+        if for_burn and total_bytes > DVD_DATA_MAX_BYTES:
+            over = format_size(total_bytes - DVD_DATA_MAX_BYTES)
+            messagebox.showerror(
+                "Vượt quá dung lượng đĩa DVD-R (4.38 GB)!",
+                f"Tổng dung lượng thực tế hiện tại là {format_size(total_bytes)} — VƯỢT {over} so với giới hạn 4.38 GB của đĩa DVD-R!\n\n"
+                "Cách khắc phục:\n"
+                "• Bỏ bớt vài bài ở cuối danh sách cho xuống dưới 4.30 GB (rất nhanh, giữ nguyên chất lượng MP3 gốc), HOẶC\n"
+                "• Bỏ tích 'Giữ MP3 gốc (nhanh)' để nén MP3 về 128 kbps cho vừa đĩa (nhưng sẽ mất thời gian chuyển đổi).",
+            )
+            return False
         if for_burn and total_bytes > DVD_SAFE_BYTES:
             return messagebox.askyesno(
                 "Cảnh báo sát trần DVD-R (4.37 GB)",
