@@ -119,6 +119,7 @@ class MediaItem:
     size_bytes: int = 0
     has_video: bool = False
     codec: str = ""
+    target_folder: str = ""
 
     @property
     def filename(self) -> str:
@@ -127,6 +128,43 @@ class MediaItem:
     @property
     def ext(self) -> str:
         return Path(self.path).suffix.lower()
+
+
+VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".flv"}
+
+
+def normalize_folder_path(folder: str, ascii_only: bool = False) -> str:
+    """Normalize a relative folder path for ISO9660/Joliet and FAT32 safety."""
+    raw = (folder or "").strip().replace("\\", "/")
+    parts = []
+    for seg in raw.split("/"):
+        seg = seg.strip()
+        if not seg or seg in (".", ".."):
+            continue
+        clean = sanitize_filename(seg, ascii_only=ascii_only)
+        if clean:
+            parts.append(clean)
+    return "/".join(parts)
+
+
+def resolve_item_folder(
+    item: MediaItem,
+    mode: str,
+    auto_sort_mzd: bool = True,
+    movies_folder: str = "Movies",
+    music_folder: str = "Music",
+    ascii_only: bool = False,
+) -> str:
+    """Determine the target subfolder on disc/USB for a MediaItem."""
+    if mode == MODE_AUDIO_CD:
+        return ""
+    if item.target_folder.strip():
+        return normalize_folder_path(item.target_folder, ascii_only=ascii_only)
+    if auto_sort_mzd:
+        if item.has_video or item.ext in VIDEO_EXTENSIONS:
+            return normalize_folder_path(movies_folder, ascii_only=ascii_only) or "Movies"
+        return normalize_folder_path(music_folder, ascii_only=ascii_only) or "Music"
+    return ""
 
 
 def format_duration(seconds: float) -> str:
@@ -395,15 +433,26 @@ def prepare_media_for_mode(
     video_res_label: str = "800x480 (MZD 7\" chuẩn)",
     keep_mp4_original: bool = False,
     keep_mp3_original: bool = True,
+    auto_sort_mzd: bool = True,
+    movies_folder: str = "Movies",
+    music_folder: str = "Music",
+    extra_folders: Optional[List[str]] = None,
     use_cache: bool = True,
     log_cb: Optional[Callable[[str], None]] = None,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> List[Path]:
     staging_dir.mkdir(parents=True, exist_ok=True)
+    if mode != MODE_AUDIO_CD and extra_folders:
+        for f in extra_folders:
+            nf = normalize_folder_path(f, ascii_only=ascii_filenames)
+            if nf:
+                (staging_dir / Path(*nf.split("/"))).mkdir(parents=True, exist_ok=True)
+
     cache_dir = get_cache_dir() if use_cache else None
     outputs: List[Path] = []
     total = len(items)
+    folder_counters: dict[str, int] = {}
 
     for idx, item in enumerate(items, start=1):
         if cancel_event is not None and cancel_event.is_set():
@@ -412,20 +461,34 @@ def prepare_media_for_mode(
             progress_cb(idx - 1, total, f"Đang xử lý ({idx}/{total}): {item.filename}")
 
         base = sanitize_filename(Path(item.path).stem, ascii_only=ascii_filenames)
-        prefix = f"{idx:02d} - " if prefix_track_number else ""
+        rel_folder = resolve_item_folder(
+            item,
+            mode=mode,
+            auto_sort_mzd=auto_sort_mzd,
+            movies_folder=movies_folder,
+            music_folder=music_folder,
+            ascii_only=ascii_filenames,
+        )
+        dest_dir = (staging_dir / Path(*rel_folder.split("/"))) if rel_folder else staging_dir
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        folder_counters[rel_folder] = folder_counters.get(rel_folder, 0) + 1
+        seq = folder_counters[rel_folder]
+        prefix = f"{seq:02d} - " if prefix_track_number else ""
+        display_rel = f"{rel_folder}/" if rel_folder else ""
 
         if mode == MODE_MZD_MOD:
             if item.has_video:
-                out_file = staging_dir / f"{prefix}{base}.mp4"
+                out_file = dest_dir / f"{prefix}{base}.mp4"
                 if keep_mp4_original and item.ext == ".mp4":
                     if log_cb:
-                        log_cb(f"Giữ nguyên MP4 gốc (nhanh): {item.filename} -> {out_file.name}")
+                        log_cb(f"Giữ nguyên MP4 gốc (nhanh): {item.filename} -> {display_rel}{out_file.name}")
                     _copy_or_link(Path(item.path), out_file)
                 else:
                     cached = cache_dir / f"{_cache_key(item, 'mp4', f'{video_res_label}|{normalize}')}.mp4" if cache_dir else None
                     if cached and cached.exists() and cached.stat().st_size > 0:
                         if log_cb:
-                            log_cb(f"[CACHE] Dùng lại MP4 đã chuyển sẵn: {item.filename} -> {out_file.name}")
+                            log_cb(f"[CACHE] Dùng lại MP4 đã chuyển sẵn: {item.filename} -> {display_rel}{out_file.name}")
                         _copy_or_link(cached, out_file)
                     else:
                         convert_to_mzd_mp4(item, out_file, video_res_label=video_res_label, normalize=normalize, log_cb=log_cb)
@@ -433,16 +496,16 @@ def prepare_media_for_mode(
                             _copy_or_link(out_file, cached)
                 outputs.append(out_file)
             else:
-                out_file = staging_dir / f"{prefix}{base}.mp3"
+                out_file = dest_dir / f"{prefix}{base}.mp3"
                 if keep_mp3_original and item.ext == ".mp3":
                     if log_cb:
-                        log_cb(f"Giữ nguyên MP3 gốc (nhanh): {item.filename} -> {out_file.name}")
+                        log_cb(f"Giữ nguyên MP3 gốc (nhanh): {item.filename} -> {display_rel}{out_file.name}")
                     _copy_or_link(Path(item.path), out_file)
                 else:
                     cached = cache_dir / f"{_cache_key(item, 'mp3', f'{bitrate_kbps}|{normalize}')}.mp3" if cache_dir else None
                     if cached and cached.exists() and cached.stat().st_size > 0:
                         if log_cb:
-                            log_cb(f"[CACHE] Dùng lại MP3 đã chuyển sẵn: {item.filename} -> {out_file.name}")
+                            log_cb(f"[CACHE] Dùng lại MP3 đã chuyển sẵn: {item.filename} -> {display_rel}{out_file.name}")
                         _copy_or_link(cached, out_file)
                     else:
                         convert_to_mp3(
@@ -450,7 +513,7 @@ def prepare_media_for_mode(
                             out_file,
                             bitrate_kbps=bitrate_kbps,
                             normalize=normalize,
-                            track_no=idx,
+                            track_no=seq,
                             total_tracks=total,
                             log_cb=log_cb,
                         )
@@ -458,16 +521,16 @@ def prepare_media_for_mode(
                             _copy_or_link(out_file, cached)
                 outputs.append(out_file)
         elif mode == MODE_MP3_CD:
-            out_file = staging_dir / f"{prefix}{base}.mp3"
+            out_file = dest_dir / f"{prefix}{base}.mp3"
             if keep_mp3_original and item.ext == ".mp3":
                 if log_cb:
-                    log_cb(f"Giữ nguyên MP3 gốc (nhanh): {item.filename} -> {out_file.name}")
+                    log_cb(f"Giữ nguyên MP3 gốc (nhanh): {item.filename} -> {display_rel}{out_file.name}")
                 _copy_or_link(Path(item.path), out_file)
             else:
                 cached = cache_dir / f"{_cache_key(item, 'mp3', f'{bitrate_kbps}|{normalize}')}.mp3" if cache_dir else None
                 if cached and cached.exists() and cached.stat().st_size > 0:
                     if log_cb:
-                        log_cb(f"[CACHE] Dùng lại MP3 đã chuyển sẵn: {item.filename} -> {out_file.name}")
+                        log_cb(f"[CACHE] Dùng lại MP3 đã chuyển sẵn: {item.filename} -> {display_rel}{out_file.name}")
                     _copy_or_link(cached, out_file)
                 else:
                     convert_to_mp3(
@@ -475,7 +538,7 @@ def prepare_media_for_mode(
                         out_file,
                         bitrate_kbps=bitrate_kbps,
                         normalize=normalize,
-                        track_no=idx,
+                        track_no=seq,
                         total_tracks=total,
                         log_cb=log_cb,
                     )
@@ -495,9 +558,9 @@ def prepare_media_for_mode(
                     _copy_or_link(out_file, cached)
             outputs.append(out_file)
         else:
-            out_file = staging_dir / f"{prefix}{base}{item.ext}"
+            out_file = dest_dir / f"{prefix}{base}{item.ext}"
             if log_cb:
-                log_cb(f"Sao chép file gốc: {item.filename} -> {out_file.name}")
+                log_cb(f"Sao chép file gốc: {item.filename} -> {display_rel}{out_file.name}")
             _copy_or_link(Path(item.path), out_file)
             outputs.append(out_file)
 

@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Tuple
 
 from media_tools import MediaItem
 
-PROJECT_VERSION = "1.3.0"
+PROJECT_VERSION = "1.6.0"
 PROJECT_EXT = ".m2proj"
 
 
@@ -59,6 +59,7 @@ def load_project(path: Path) -> Tuple[List[MediaItem], Dict[str, Any], List[str]
                 size_bytes=int(entry.get("size_bytes") or Path(fp).stat().st_size),
                 has_video=bool(entry.get("has_video", False)),
                 codec=str(entry.get("codec") or ""),
+                target_folder=str(entry.get("target_folder") or ""),
             )
         )
     return items, settings, missing

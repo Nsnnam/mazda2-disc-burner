@@ -41,8 +41,10 @@ from media_tools import (
     format_duration,
     format_size,
     get_cache_size_bytes,
+    normalize_folder_path,
     prepare_media_for_mode,
     probe_media,
+    resolve_item_folder,
 )
 from project_store import (
     PROJECT_EXT,
@@ -99,6 +101,8 @@ class Mazda2DiscBurnerApp:
         self.video_res_var = tk.StringVar(value=list(VIDEO_RES_OPTIONS.keys())[0])
         self.keep_mp4_var = tk.BooleanVar(value=False)
         self.keep_mp3_var = tk.BooleanVar(value=True)
+        self.auto_sort_mzd_var = tk.BooleanVar(value=True)
+        self.custom_folders: List[str] = ["Movies", "Music"]
         self.normalize_var = tk.BooleanVar(value=True)
         self.ascii_var = tk.BooleanVar(value=True)
         self.prefix_var = tk.BooleanVar(value=True)
@@ -333,7 +337,7 @@ class Mazda2DiscBurnerApp:
         ).pack(side="left", padx=(8, 0), pady=(2, 0))
         tk.Label(
             title_row,
-            text="v1.5.0",
+            text="v1.6.0",
             bg=C_HEADER,
             fg="#64748B",
             font=self._f(8, "bold"),
@@ -521,7 +525,14 @@ class Mazda2DiscBurnerApp:
         self.chk_keep_mp3.pack(side="left", padx=(0, 10))
         ttk.Checkbutton(row2, text="Cân bằng âm lượng", variable=self.normalize_var, command=self._mark_dirty_and_autosave).pack(side="left", padx=(0, 8))
         ttk.Checkbutton(row2, text="Bỏ dấu tên file", variable=self.ascii_var, command=self._mark_dirty_and_autosave).pack(side="left", padx=(0, 8))
-        ttk.Checkbutton(row2, text="Đánh số 01-, 02-", variable=self.prefix_var, command=self._mark_dirty_and_autosave).pack(side="left")
+        ttk.Checkbutton(row2, text="Đánh số 01-, 02-", variable=self.prefix_var, command=self._mark_dirty_and_autosave).pack(side="left", padx=(0, 8))
+        self.chk_auto_sort = ttk.Checkbutton(
+            row2,
+            text="Tự xếp Movies/Music",
+            variable=self.auto_sort_mzd_var,
+            command=self._on_video_opt_change,
+        )
+        self.chk_auto_sort.pack(side="left")
 
         # ---- MIDDLE EXPANDABLE CARD 2: PLAYLIST ----
         files_card = self._card(self.root, "2. Danh sách bài hát & video media", pack_side="top", fill="both", expand=True)
@@ -530,9 +541,11 @@ class Mazda2DiscBurnerApp:
         toolbar.pack(side="top", fill="x", pady=(0, 5))
         ttk.Button(toolbar, text="＋ Thêm file MP3/MP4", command=self._add_files).pack(side="left", padx=(0, 4))
         ttk.Button(toolbar, text="📁 Thêm thư mục", command=self._add_folder).pack(side="left", padx=4)
-        ttk.Button(toolbar, text="▲ Lên", width=7, command=lambda: self._move_item(-1)).pack(side="left", padx=(12, 2))
+        ttk.Button(toolbar, text="🗂 Tạo / Gán thư mục", command=self._open_folder_dialog).pack(side="left", padx=(10, 4))
+        ttk.Button(toolbar, text="⇄ Tự xếp Movies/Music", command=self._auto_sort_items).pack(side="left", padx=4)
+        ttk.Button(toolbar, text="▲ Lên", width=7, command=lambda: self._move_item(-1)).pack(side="left", padx=(10, 2))
         ttk.Button(toolbar, text="▼ Xuống", width=8, command=lambda: self._move_item(1)).pack(side="left", padx=2)
-        ttk.Button(toolbar, text="✕ Xóa chọn", command=self._remove_selected).pack(side="left", padx=(12, 4))
+        ttk.Button(toolbar, text="✕ Xóa chọn", command=self._remove_selected).pack(side="left", padx=(10, 4))
         ttk.Button(toolbar, text="Xóa hết", command=self._clear_all).pack(side="left", padx=4)
 
         # Pack capacity bar with side="bottom" BEFORE tree_container so it is ALWAYS VISIBLE!
@@ -555,21 +568,23 @@ class Mazda2DiscBurnerApp:
         tree_inner = ttk.Frame(tree_container)
         tree_inner.pack(fill="both", expand=True, padx=1, pady=1)
 
-        cols = ("idx", "name", "type", "duration", "est_size")
+        cols = ("idx", "folder", "name", "type", "duration", "est_size")
         self.tree = ttk.Treeview(tree_inner, columns=cols, show="headings", selectmode="extended", height=6)
         self.tree.tag_configure("odd", background="#FFFFFF")
         self.tree.tag_configure("even", background="#F8FAFC")
         self.tree.heading("idx", text="#")
+        self.tree.heading("folder", text="Thư mục đích")
         self.tree.heading("name", text="Tên file / Bài hát / Video")
         self.tree.heading("type", text="Loại / Codec")
         self.tree.heading("duration", text="Thời lượng")
         self.tree.heading("est_size", text="Dung lượng ước tính")
 
-        self.tree.column("idx", width=44, anchor="center", stretch=False)
-        self.tree.column("name", width=540, anchor="w")
-        self.tree.column("type", width=135, anchor="center", stretch=False)
-        self.tree.column("duration", width=95, anchor="center", stretch=False)
-        self.tree.column("est_size", width=145, anchor="e", stretch=False)
+        self.tree.column("idx", width=40, anchor="center", stretch=False)
+        self.tree.column("folder", width=115, anchor="w", stretch=False)
+        self.tree.column("name", width=445, anchor="w")
+        self.tree.column("type", width=125, anchor="center", stretch=False)
+        self.tree.column("duration", width=90, anchor="center", stretch=False)
+        self.tree.column("est_size", width=135, anchor="e", stretch=False)
 
         vsb = ttk.Scrollbar(tree_inner, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=vsb.set)
@@ -589,6 +604,8 @@ class Mazda2DiscBurnerApp:
             "video_res_label": self.video_res_var.get(),
             "keep_mp4_original": bool(self.keep_mp4_var.get()),
             "keep_mp3_original": bool(self.keep_mp3_var.get()),
+            "auto_sort_mzd": bool(self.auto_sort_mzd_var.get()),
+            "custom_folders": list(self.custom_folders),
             "normalize": bool(self.normalize_var.get()),
             "ascii_filenames": bool(self.ascii_var.get()),
             "prefix_track_number": bool(self.prefix_var.get()),
@@ -615,6 +632,11 @@ class Mazda2DiscBurnerApp:
             self.keep_mp4_var.set(bool(s["keep_mp4_original"]))
         if "keep_mp3_original" in s:
             self.keep_mp3_var.set(bool(s["keep_mp3_original"]))
+        if "auto_sort_mzd" in s:
+            self.auto_sort_mzd_var.set(bool(s["auto_sort_mzd"]))
+        if isinstance(s.get("custom_folders"), list):
+            loaded_folders = [str(f).strip() for f in s["custom_folders"] if str(f).strip()]
+            self.custom_folders = loaded_folders or ["Movies", "Music"]
         if "normalize" in s:
             self.normalize_var.set(bool(s["normalize"]))
         if "ascii_filenames" in s:
@@ -1116,6 +1138,106 @@ class Mazda2DiscBurnerApp:
         self._log(f"Đã nạp thêm {added} file (tổng cộng {len(self.items)} file).")
         self._mark_dirty_and_autosave()
 
+    def _open_folder_dialog(self) -> None:
+        if self.busy:
+            return
+        sel = [int(x) for x in self.tree.selection()]
+        win = tk.Toplevel(self.root)
+        win.title("Tạo & Gán thư mục trên đĩa / USB")
+        win.geometry("460x290")
+        win.configure(bg=C_CARD)
+        win.transient(self.root)
+        win.grab_set()
+
+        ttk.Label(win, text="Quản lý thư mục đích (Mazda Connect Tweak)", font=self._f(11, "bold")).pack(
+            anchor="w", padx=14, pady=(12, 4)
+        )
+        hint = (
+            f"Đang chọn {len(sel)} file. "
+            "Bản tweak Mazda 2 cần đặt MP4 trong thư mục 'Movies' và MP3 trong 'Music' "
+            "(hoặc thư mục con như 'Music/Ballad')."
+        )
+        ttk.Label(win, text=hint, style="Muted.TLabel", wraplength=420, justify="left").pack(
+            anchor="w", padx=14, pady=(0, 8)
+        )
+
+        form = ttk.Frame(win)
+        form.pack(fill="x", padx=14, pady=4)
+        ttk.Label(form, text="Tên thư mục:").pack(side="left")
+        folder_var = tk.StringVar(value=self.custom_folders[0] if self.custom_folders else "Movies")
+        combo = ttk.Combobox(form, textvariable=folder_var, values=self.custom_folders, width=30)
+        combo.pack(side="left", padx=(8, 0), fill="x", expand=True)
+
+        quick = ttk.Frame(win)
+        quick.pack(fill="x", padx=14, pady=(4, 8))
+        ttk.Label(quick, text="Chọn nhanh:", style="Muted.TLabel").pack(side="left", padx=(0, 6))
+        for qname in ("Movies", "Music", "Movies/MV", "Music/Ballad"):
+            ttk.Button(quick, text=qname, width=11, command=lambda n=qname: folder_var.set(n)).pack(side="left", padx=(0, 4))
+
+        scope_var = tk.StringVar(value="selected" if sel else "create_only")
+        scope_frame = ttk.Frame(win)
+        scope_frame.pack(fill="x", padx=14, pady=(2, 8))
+        ttk.Radiobutton(scope_frame, text=f"Gán cho {len(sel)} file đang chọn", variable=scope_var, value="selected", state="normal" if sel else "disabled").pack(anchor="w")
+        ttk.Radiobutton(scope_frame, text="Chỉ tạo thư mục (sẵn trên đĩa/USB)", variable=scope_var, value="create_only").pack(anchor="w")
+        ttk.Radiobutton(scope_frame, text="Gán cho TẤT CẢ file Video (MP4)", variable=scope_var, value="all_video").pack(anchor="w")
+        ttk.Radiobutton(scope_frame, text="Gán cho TẤT CẢ file Nhạc (MP3)", variable=scope_var, value="all_audio").pack(anchor="w")
+
+        def apply_folder() -> None:
+            raw = folder_var.get().strip()
+            clean = normalize_folder_path(raw, ascii_only=self.ascii_var.get())
+            if not clean:
+                messagebox.showwarning("Tên không hợp lệ", "Vui lòng nhập tên thư mục hợp lệ.", parent=win)
+                return
+            if clean not in self.custom_folders:
+                self.custom_folders.append(clean)
+
+            sc = scope_var.get()
+            count = 0
+            if sc == "selected":
+                for i in sel:
+                    if 0 <= i < len(self.items):
+                        self.items[i].target_folder = clean
+                        count += 1
+                self._log(f"Đã gán {count} file vào thư mục '{clean}/'.")
+            elif sc == "all_video":
+                for it in self.items:
+                    if it.has_video or it.ext in (".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".flv"):
+                        it.target_folder = clean
+                        count += 1
+                self._log(f"Đã gán tất cả {count} file video vào '{clean}/'.")
+            elif sc == "all_audio":
+                for it in self.items:
+                    if not (it.has_video or it.ext in (".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".flv")):
+                        it.target_folder = clean
+                        count += 1
+                self._log(f"Đã gán tất cả {count} file nhạc vào '{clean}/'.")
+            else:
+                self._log(f"Đã tạo thư mục '{clean}/' (sẽ được tạo sẵn khi xuất/ghi đĩa).")
+
+            self._refresh_tree()
+            self._mark_dirty_and_autosave()
+            win.destroy()
+
+        btn_row = ttk.Frame(win)
+        btn_row.pack(fill="x", padx=14, pady=(6, 12))
+        ttk.Button(btn_row, text="Áp dụng", style="Primary.TButton", command=apply_folder).pack(side="right")
+        ttk.Button(btn_row, text="Hủy", command=win.destroy).pack(side="right", padx=(0, 8))
+
+    def _auto_sort_items(self) -> None:
+        if self.busy:
+            return
+        sel = [int(x) for x in self.tree.selection()]
+        targets = [self.items[i] for i in sel if 0 <= i < len(self.items)] if sel else self.items
+        for it in targets:
+            it.target_folder = ""
+        self.auto_sort_mzd_var.set(True)
+        for req in ("Movies", "Music"):
+            if req not in self.custom_folders:
+                self.custom_folders.append(req)
+        self._refresh_tree()
+        self._mark_dirty_and_autosave()
+        self._log(f"Đã tự động phân loại {len(targets)} file: MP4/Video -> 'Movies/', MP3/Audio -> 'Music/'.")
+
     def _refresh_tree(self) -> None:
         self.tree.delete(*self.tree.get_children())
         mode = self.mode_var.get()
@@ -1123,17 +1245,21 @@ class Mazda2DiscBurnerApp:
         vres = self.video_res_var.get()
         keep_mp4 = self.keep_mp4_var.get()
         keep_mp3 = self.keep_mp3_var.get()
+        auto_sort = self.auto_sort_mzd_var.get()
+        ascii_only = self.ascii_var.get()
         for idx, item in enumerate(self.items, start=1):
             kind = f"VIDEO ({item.ext})" if item.has_video else f"AUDIO ({item.codec or item.ext})"
             est = estimate_item_bytes(item, mode, br, vres, keep_mp4, keep_mp3)
             label = f"{item.title} — {item.artist}" if item.artist else item.title
+            folder = resolve_item_folder(item, mode=mode, auto_sort_mzd=auto_sort, ascii_only=ascii_only)
+            folder_display = f"/{folder}" if folder else "/ (Gốc)"
             tag = "even" if idx % 2 == 0 else "odd"
             self.tree.insert(
                 "",
                 "end",
                 iid=str(idx - 1),
                 tags=(tag,),
-                values=(idx, label, kind, format_duration(item.duration_sec), format_size(est)),
+                values=(idx, folder_display, label, kind, format_duration(item.duration_sec), format_size(est)),
             )
 
     def _update_capacity(self) -> None:
@@ -1402,6 +1528,8 @@ class Mazda2DiscBurnerApp:
                     video_res_label=self.video_res_var.get(),
                     keep_mp4_original=self.keep_mp4_var.get(),
                     keep_mp3_original=self.keep_mp3_var.get(),
+                    auto_sort_mzd=self.auto_sort_mzd_var.get(),
+                    extra_folders=self.custom_folders if self.auto_sort_mzd_var.get() else [f for f in self.custom_folders if f not in ("Movies", "Music")],
                     log_cb=self._log,
                     progress_cb=lambda cur, tot, msg: (
                         self._set_progress(cur, tot),
@@ -1454,6 +1582,8 @@ class Mazda2DiscBurnerApp:
                     video_res_label=self.video_res_var.get(),
                     keep_mp4_original=self.keep_mp4_var.get(),
                     keep_mp3_original=self.keep_mp3_var.get(),
+                    auto_sort_mzd=self.auto_sort_mzd_var.get(),
+                    extra_folders=self.custom_folders if self.auto_sort_mzd_var.get() else [f for f in self.custom_folders if f not in ("Movies", "Music")],
                     log_cb=self._log,
                     progress_cb=lambda cur, tot, msg: (
                         self._set_progress(cur, tot),
@@ -1554,6 +1684,8 @@ class Mazda2DiscBurnerApp:
                     video_res_label=self.video_res_var.get(),
                     keep_mp4_original=self.keep_mp4_var.get(),
                     keep_mp3_original=self.keep_mp3_var.get(),
+                    auto_sort_mzd=self.auto_sort_mzd_var.get(),
+                    extra_folders=self.custom_folders if self.auto_sort_mzd_var.get() else [f for f in self.custom_folders if f not in ("Movies", "Music")],
                     log_cb=self._log,
                     progress_cb=lambda cur, tot, msg: (
                         self._set_progress(cur, tot),
