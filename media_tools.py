@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,8 +40,41 @@ VIDEO_RES_OPTIONS = {
 }
 
 
+def get_cache_dir() -> Path:
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
+    folder = base / "Mazda2DiscBurner" / "cache"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def get_cache_size_bytes() -> int:
+    total = 0
+    try:
+        for p in get_cache_dir().rglob("*"):
+            if p.is_file():
+                total += p.stat().st_size
+    except Exception:
+        pass
+    return total
+
+
+def clear_cache() -> int:
+    removed = 0
+    cdir = get_cache_dir()
+    for p in list(cdir.iterdir()):
+        try:
+            if p.is_file():
+                p.unlink()
+                removed += 1
+            elif p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+                removed += 1
+        except Exception:
+            pass
+    return removed
+
+
 def find_tool(name: str) -> str:
-    """Find ffmpeg/ffprobe next to the executable, in PATH, or WinGet packages."""
     try:
         from env_check import find_media_tool
         found = find_media_tool(name)
@@ -118,9 +153,9 @@ def sanitize_filename(name: str, ascii_only: bool = False) -> str:
         name = name.replace("đ", "d").replace("Đ", "D")
         name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
-    name = re.sub(r"\s+", " ", name).strip(" .")
+    name = re.sub(r"\s+", " ", name).strip(" ._")
     if len(name) > 58:
-        name = name[:58].rstrip(" .")
+        name = name[:58].rstrip(" ._")
     return name or "track"
 
 
@@ -180,6 +215,7 @@ def estimate_item_bytes(
     bitrate_kbps: int = 192,
     video_res_label: str = "800x480 (MZD 7\" chuẩn)",
     keep_mp4_original: bool = False,
+    keep_mp3_original: bool = False,
 ) -> int:
     if mode == MODE_MZD_MOD:
         if item.has_video:
@@ -189,16 +225,29 @@ def estimate_item_bytes(
             if item.duration_sec > 0:
                 return int(item.duration_sec * ((est_v_kbps + 160) * 1000 / 8))
             return item.size_bytes
+        if keep_mp3_original and item.ext == ".mp3":
+            return item.size_bytes
         if item.duration_sec > 0:
             return int(item.duration_sec * (bitrate_kbps * 1000 / 8)) + 32768
         return item.size_bytes
     if mode == MODE_MP3_CD:
+        if keep_mp3_original and item.ext == ".mp3":
+            return item.size_bytes
         if item.duration_sec > 0:
             return int(item.duration_sec * (bitrate_kbps * 1000 / 8)) + 32768
         return item.size_bytes
     if mode == MODE_AUDIO_CD:
         return int(item.duration_sec * 176400) if item.duration_sec > 0 else item.size_bytes
     return item.size_bytes
+
+
+def _cache_key(item: MediaItem, kind: str, params: str) -> str:
+    try:
+        st = Path(item.path).stat()
+        sig = f"{item.path}|{st.st_size}|{int(st.st_mtime)}|{kind}|{params}"
+    except Exception:
+        sig = f"{item.path}|{item.size_bytes}|{kind}|{params}"
+    return hashlib.sha1(sig.encode("utf-8", errors="ignore")).hexdigest()[:20]
 
 
 def convert_to_mp3(
@@ -326,6 +375,15 @@ def convert_to_audio_cd_wav(
     return out_path
 
 
+def _copy_or_link(src: Path, dst: Path) -> None:
+    if dst.exists():
+        dst.unlink()
+    try:
+        os.link(src, dst)
+    except Exception:
+        shutil.copy2(src, dst)
+
+
 def prepare_media_for_mode(
     items: List[MediaItem],
     staging_dir: Path,
@@ -336,14 +394,20 @@ def prepare_media_for_mode(
     prefix_track_number: bool = True,
     video_res_label: str = "800x480 (MZD 7\" chuẩn)",
     keep_mp4_original: bool = False,
+    keep_mp3_original: bool = True,
+    use_cache: bool = True,
     log_cb: Optional[Callable[[str], None]] = None,
     progress_cb: Optional[Callable[[int, int, str], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> List[Path]:
     staging_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = get_cache_dir() if use_cache else None
     outputs: List[Path] = []
     total = len(items)
 
     for idx, item in enumerate(items, start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Đã hủy trong quá trình chuẩn bị file.")
         if progress_cb:
             progress_cb(idx - 1, total, f"Đang xử lý ({idx}/{total}): {item.filename}")
 
@@ -355,55 +419,86 @@ def prepare_media_for_mode(
                 out_file = staging_dir / f"{prefix}{base}.mp4"
                 if keep_mp4_original and item.ext == ".mp4":
                     if log_cb:
-                        log_cb(f"Giữ nguyên MP4 gốc: {item.filename} -> {out_file.name}")
-                    shutil.copy2(item.path, out_file)
+                        log_cb(f"Giữ nguyên MP4 gốc (nhanh): {item.filename} -> {out_file.name}")
+                    _copy_or_link(Path(item.path), out_file)
                 else:
-                    convert_to_mzd_mp4(
-                        item,
-                        out_file,
-                        video_res_label=video_res_label,
-                        normalize=normalize,
-                        log_cb=log_cb,
-                    )
+                    cached = cache_dir / f"{_cache_key(item, 'mp4', f'{video_res_label}|{normalize}')}.mp4" if cache_dir else None
+                    if cached and cached.exists() and cached.stat().st_size > 0:
+                        if log_cb:
+                            log_cb(f"[CACHE] Dùng lại MP4 đã chuyển sẵn: {item.filename} -> {out_file.name}")
+                        _copy_or_link(cached, out_file)
+                    else:
+                        convert_to_mzd_mp4(item, out_file, video_res_label=video_res_label, normalize=normalize, log_cb=log_cb)
+                        if cached:
+                            _copy_or_link(out_file, cached)
                 outputs.append(out_file)
             else:
                 out_file = staging_dir / f"{prefix}{base}.mp3"
-                convert_to_mp3(
-                    item,
-                    out_file,
-                    bitrate_kbps=bitrate_kbps,
-                    normalize=normalize,
-                    track_no=idx,
-                    total_tracks=total,
-                    log_cb=log_cb,
-                )
+                if keep_mp3_original and item.ext == ".mp3":
+                    if log_cb:
+                        log_cb(f"Giữ nguyên MP3 gốc (nhanh): {item.filename} -> {out_file.name}")
+                    _copy_or_link(Path(item.path), out_file)
+                else:
+                    cached = cache_dir / f"{_cache_key(item, 'mp3', f'{bitrate_kbps}|{normalize}')}.mp3" if cache_dir else None
+                    if cached and cached.exists() and cached.stat().st_size > 0:
+                        if log_cb:
+                            log_cb(f"[CACHE] Dùng lại MP3 đã chuyển sẵn: {item.filename} -> {out_file.name}")
+                        _copy_or_link(cached, out_file)
+                    else:
+                        convert_to_mp3(
+                            item,
+                            out_file,
+                            bitrate_kbps=bitrate_kbps,
+                            normalize=normalize,
+                            track_no=idx,
+                            total_tracks=total,
+                            log_cb=log_cb,
+                        )
+                        if cached:
+                            _copy_or_link(out_file, cached)
                 outputs.append(out_file)
         elif mode == MODE_MP3_CD:
             out_file = staging_dir / f"{prefix}{base}.mp3"
-            convert_to_mp3(
-                item,
-                out_file,
-                bitrate_kbps=bitrate_kbps,
-                normalize=normalize,
-                track_no=idx,
-                total_tracks=total,
-                log_cb=log_cb,
-            )
+            if keep_mp3_original and item.ext == ".mp3":
+                if log_cb:
+                    log_cb(f"Giữ nguyên MP3 gốc (nhanh): {item.filename} -> {out_file.name}")
+                _copy_or_link(Path(item.path), out_file)
+            else:
+                cached = cache_dir / f"{_cache_key(item, 'mp3', f'{bitrate_kbps}|{normalize}')}.mp3" if cache_dir else None
+                if cached and cached.exists() and cached.stat().st_size > 0:
+                    if log_cb:
+                        log_cb(f"[CACHE] Dùng lại MP3 đã chuyển sẵn: {item.filename} -> {out_file.name}")
+                    _copy_or_link(cached, out_file)
+                else:
+                    convert_to_mp3(
+                        item,
+                        out_file,
+                        bitrate_kbps=bitrate_kbps,
+                        normalize=normalize,
+                        track_no=idx,
+                        total_tracks=total,
+                        log_cb=log_cb,
+                    )
+                    if cached:
+                        _copy_or_link(out_file, cached)
             outputs.append(out_file)
         elif mode == MODE_AUDIO_CD:
             out_file = staging_dir / f"{idx:02d}_{base}.wav"
-            convert_to_audio_cd_wav(
-                item,
-                out_file,
-                normalize=normalize,
-                log_cb=log_cb,
-            )
+            cached = cache_dir / f"{_cache_key(item, 'wav', f'{normalize}')}.wav" if cache_dir else None
+            if cached and cached.exists() and cached.stat().st_size > 44:
+                if log_cb:
+                    log_cb(f"[CACHE] Dùng lại WAV đã chuyển sẵn: {item.filename} -> {out_file.name}")
+                _copy_or_link(cached, out_file)
+            else:
+                convert_to_audio_cd_wav(item, out_file, normalize=normalize, log_cb=log_cb)
+                if cached:
+                    _copy_or_link(out_file, cached)
             outputs.append(out_file)
         else:
             out_file = staging_dir / f"{prefix}{base}{item.ext}"
             if log_cb:
                 log_cb(f"Sao chép file gốc: {item.filename} -> {out_file.name}")
-            shutil.copy2(item.path, out_file)
+            _copy_or_link(Path(item.path), out_file)
             outputs.append(out_file)
 
     if progress_cb:

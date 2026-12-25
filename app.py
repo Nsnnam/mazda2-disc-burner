@@ -15,6 +15,7 @@ from burner_imapi import (
     OpticalDrive,
     burn_audio_cd_imapi2,
     burn_data_disc_imapi2,
+    burn_iso_disc_imapi2,
     create_data_iso_imapi2,
     inspect_media,
     list_optical_drives,
@@ -34,9 +35,11 @@ from media_tools import (
     SUPPORTED_EXTENSIONS,
     VIDEO_RES_OPTIONS,
     check_ffmpeg_available,
+    clear_cache,
     estimate_item_bytes,
     format_duration,
     format_size,
+    get_cache_size_bytes,
     prepare_media_for_mode,
     probe_media,
 )
@@ -92,6 +95,7 @@ class Mazda2DiscBurnerApp:
         self.bitrate_var = tk.IntVar(value=192)
         self.video_res_var = tk.StringVar(value=list(VIDEO_RES_OPTIONS.keys())[0])
         self.keep_mp4_var = tk.BooleanVar(value=False)
+        self.keep_mp3_var = tk.BooleanVar(value=True)
         self.normalize_var = tk.BooleanVar(value=True)
         self.ascii_var = tk.BooleanVar(value=True)
         self.prefix_var = tk.BooleanVar(value=True)
@@ -251,21 +255,21 @@ class Mazda2DiscBurnerApp:
         return inner
 
     def _build_ui(self) -> None:
-        # ---- TOP DARK STUDIO HEADER ----
-        header = tk.Frame(self.root, bg=C_HEADER, height=66)
+        # ---- TOP DARK STUDIO HEADER (2-row layout: NEVER clips on compact windows!) ----
+        header = tk.Frame(self.root, bg=C_HEADER)
         header.pack(side="top", fill="x")
 
         h_left = tk.Frame(header, bg=C_HEADER)
-        h_left.pack(side="left", padx=16, pady=10)
+        h_left.pack(side="top", fill="x", padx=14, pady=(8, 4))
 
         title_row = tk.Frame(h_left, bg=C_HEADER)
-        title_row.pack(anchor="w")
+        title_row.pack(anchor="w", fill="x")
         tk.Label(
             title_row,
             text="Mazda 2 Disc Burner Pro",
             bg=C_HEADER,
             fg="#FFFFFF",
-            font=self._f(15, "bold"),
+            font=self._f(14, "bold"),
         ).pack(side="left")
         tk.Label(
             title_row,
@@ -275,7 +279,7 @@ class Mazda2DiscBurnerApp:
             font=self._f(8, "bold"),
             padx=5,
             pady=1,
-        ).pack(side="left", padx=(10, 0), pady=(2, 0))
+        ).pack(side="left", padx=(8, 0), pady=(2, 0))
         tk.Label(
             title_row,
             textvariable=self.project_badge_var,
@@ -285,22 +289,32 @@ class Mazda2DiscBurnerApp:
             padx=7,
             pady=1,
         ).pack(side="left", padx=(8, 0), pady=(2, 0))
+        tk.Label(
+            title_row,
+            text="v1.4.0",
+            bg=C_HEADER,
+            fg="#64748B",
+            font=self._f(8),
+        ).pack(side="right", padx=(6, 0))
 
         tk.Label(
             h_left,
-            text="Tối ưu MP3/MP4 • Ghi CD/DVD chuẩn ISO9660+Joliet & Audio CD • Kiểm tra đĩa & Nhật ký thời gian thực",
+            text="Tối ưu MP3/MP4 • Cache chuyển đổi thông minh • Ghi CD/DVD trực tiếp từ danh sách, thư mục hoặc file .ISO • Nhật ký IMAPI2 thời gian thực",
             bg=C_HEADER,
             fg=C_HEADER_SUB,
-            font=self._f(9),
-        ).pack(anchor="w", pady=(2, 0))
+            font=self._f(8),
+        ).pack(anchor="w", pady=(1, 0))
 
-        h_right = tk.Frame(header, bg=C_HEADER)
-        h_right.pack(side="right", padx=16, pady=10)
-        ttk.Button(h_right, text="Mở dự án", style="Header.TButton", command=self._open_project).pack(side="left", padx=(0, 5))
-        ttk.Button(h_right, text="Lưu dự án", style="Header.TButton", command=self._save_project_quick).pack(side="left", padx=(0, 5))
-        ttk.Button(h_right, text="Lưu thành...", style="Header.TButton", command=self._save_project_as).pack(side="left", padx=(0, 10))
-        ttk.Button(h_right, text="Kiểm tra / Cài đặt", style="Header.TButton", command=self._open_env_dialog).pack(side="left", padx=(0, 5))
-        ttk.Button(h_right, text="Hướng dẫn", style="Header.TButton", command=self._open_guide_dialog).pack(side="left")
+        h_bar = tk.Frame(header, bg="#1E293B", pady=4)
+        h_bar.pack(side="top", fill="x")
+        bar_inner = tk.Frame(h_bar, bg="#1E293B")
+        bar_inner.pack(side="left", padx=14)
+        ttk.Button(bar_inner, text="Mở dự án", style="Header.TButton", command=self._open_project).pack(side="left", padx=(0, 5))
+        ttk.Button(bar_inner, text="Lưu dự án (Ctrl+S)", style="Header.TButton", command=self._save_project_quick).pack(side="left", padx=(0, 5))
+        ttk.Button(bar_inner, text="Lưu thành...", style="Header.TButton", command=self._save_project_as).pack(side="left", padx=(0, 12))
+        ttk.Button(bar_inner, text="Dọn cache chuyển đổi", style="Header.TButton", command=self._clear_conversion_cache).pack(side="left", padx=(0, 12))
+        ttk.Button(bar_inner, text="Kiểm tra / Cài đặt", style="Header.TButton", command=self._open_env_dialog).pack(side="left", padx=(0, 5))
+        ttk.Button(bar_inner, text="Hướng dẫn", style="Header.TButton", command=self._open_guide_dialog).pack(side="left")
 
         # ---- BOTTOM STATUS BAR ----
         status_bar = tk.Frame(self.root, bg="#E2E8F0", height=24)
@@ -385,13 +399,17 @@ class Mazda2DiscBurnerApp:
 
         brow = ttk.Frame(action_card)
         brow.pack(fill="x")
-        self.btn_stage = ttk.Button(brow, text="Xuất thư mục chuẩn Mazda (USB)", command=self._start_export_folder)
-        self.btn_stage.pack(side="left", padx=(0, 6))
-        self.btn_iso = ttk.Button(brow, text="Tạo file .ISO", command=self._start_create_iso)
-        self.btn_iso.pack(side="left", padx=(0, 6))
+        self.btn_stage = ttk.Button(brow, text="Xuất thư mục (USB)", command=self._start_export_folder)
+        self.btn_stage.pack(side="left", padx=(0, 5))
+        self.btn_iso = ttk.Button(brow, text="Tạo .ISO", command=self._start_create_iso)
+        self.btn_iso.pack(side="left", padx=(0, 8))
+        self.btn_burn_folder = ttk.Button(brow, text="Ghi từ thư mục sẵn", command=self._start_burn_existing_folder)
+        self.btn_burn_folder.pack(side="left", padx=(0, 5))
+        self.btn_burn_iso = ttk.Button(brow, text="Ghi từ file .ISO sẵn", command=self._start_burn_existing_iso)
+        self.btn_burn_iso.pack(side="left", padx=(0, 8))
         self.btn_cancel = ttk.Button(brow, text="Hủy / Dừng", style="Danger.TButton", state="disabled", command=self._request_cancel)
         self.btn_cancel.pack(side="left", padx=(0, 6))
-        self.btn_burn = ttk.Button(brow, text="Ghi trực tiếp ra đĩa CD/DVD", style="Primary.TButton", command=self._start_burn_disc)
+        self.btn_burn = ttk.Button(brow, text="Ghi đĩa từ danh sách", style="Primary.TButton", command=self._start_burn_disc)
         self.btn_burn.pack(side="right")
 
         # ---- TOP CARD 1: MODE & ENCODING OPTIONS ----
@@ -447,13 +465,20 @@ class Mazda2DiscBurnerApp:
 
         self.chk_keep_mp4 = ttk.Checkbutton(
             row2,
-            text="Giữ nguyên MP4 gốc (nhanh)",
+            text="Giữ MP4 gốc (nhanh)",
             variable=self.keep_mp4_var,
             command=self._on_video_opt_change,
         )
-        self.chk_keep_mp4.pack(side="left", padx=(0, 12))
-        ttk.Checkbutton(row2, text="Cân bằng âm lượng", variable=self.normalize_var, command=self._mark_dirty_and_autosave).pack(side="left", padx=(0, 10))
-        ttk.Checkbutton(row2, text="Bỏ dấu tên file", variable=self.ascii_var, command=self._mark_dirty_and_autosave).pack(side="left", padx=(0, 10))
+        self.chk_keep_mp4.pack(side="left", padx=(0, 10))
+        self.chk_keep_mp3 = ttk.Checkbutton(
+            row2,
+            text="Giữ MP3 gốc (nhanh)",
+            variable=self.keep_mp3_var,
+            command=self._on_video_opt_change,
+        )
+        self.chk_keep_mp3.pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(row2, text="Cân bằng âm lượng", variable=self.normalize_var, command=self._mark_dirty_and_autosave).pack(side="left", padx=(0, 8))
+        ttk.Checkbutton(row2, text="Bỏ dấu tên file", variable=self.ascii_var, command=self._mark_dirty_and_autosave).pack(side="left", padx=(0, 8))
         ttk.Checkbutton(row2, text="Đánh số 01-, 02-", variable=self.prefix_var, command=self._mark_dirty_and_autosave).pack(side="left")
 
         # ---- MIDDLE EXPANDABLE CARD 2: PLAYLIST ----
@@ -519,6 +544,7 @@ class Mazda2DiscBurnerApp:
             "bitrate_kbps": int(self.bitrate_var.get()),
             "video_res_label": self.video_res_var.get(),
             "keep_mp4_original": bool(self.keep_mp4_var.get()),
+            "keep_mp3_original": bool(self.keep_mp3_var.get()),
             "normalize": bool(self.normalize_var.get()),
             "ascii_filenames": bool(self.ascii_var.get()),
             "prefix_track_number": bool(self.prefix_var.get()),
@@ -543,6 +569,8 @@ class Mazda2DiscBurnerApp:
             self.video_res_var.set(str(s["video_res_label"]))
         if "keep_mp4_original" in s:
             self.keep_mp4_var.set(bool(s["keep_mp4_original"]))
+        if "keep_mp3_original" in s:
+            self.keep_mp3_var.set(bool(s["keep_mp3_original"]))
         if "normalize" in s:
             self.normalize_var.set(bool(s["normalize"]))
         if "ascii_filenames" in s:
@@ -715,6 +743,8 @@ class Mazda2DiscBurnerApp:
             self.btn_stage.configure(state=state)
             self.btn_inspect.configure(state=state)
             self.btn_burn.configure(state=state)
+            self.btn_burn_folder.configure(state=state)
+            self.btn_burn_iso.configure(state=state)
             self.btn_cancel.configure(state=cancel_state)
             if self.mode_var.get() != MODE_AUDIO_CD:
                 self.btn_iso.configure(state=state)
@@ -948,23 +978,27 @@ class Mazda2DiscBurnerApp:
             self.bitrate_combo.configure(state="disabled")
             self.video_res_combo.configure(state="disabled")
             self.chk_keep_mp4.configure(state="disabled")
+            self.chk_keep_mp3.configure(state="disabled")
             self.btn_iso.configure(state="disabled")
         elif mode == MODE_MZD_MOD:
             self.bitrate_combo.configure(state="readonly")
             self.video_res_combo.configure(state="readonly")
             self.chk_keep_mp4.configure(state="normal")
+            self.chk_keep_mp3.configure(state="normal")
             if not self.busy:
                 self.btn_iso.configure(state="normal")
         elif mode == MODE_MP3_CD:
             self.bitrate_combo.configure(state="readonly")
             self.video_res_combo.configure(state="disabled")
             self.chk_keep_mp4.configure(state="disabled")
+            self.chk_keep_mp3.configure(state="normal")
             if not self.busy:
                 self.btn_iso.configure(state="normal")
         else:
             self.bitrate_combo.configure(state="disabled")
             self.video_res_combo.configure(state="disabled")
             self.chk_keep_mp4.configure(state="disabled")
+            self.chk_keep_mp3.configure(state="disabled")
             if not self.busy:
                 self.btn_iso.configure(state="normal")
 
@@ -1159,6 +1193,127 @@ class Mazda2DiscBurnerApp:
         return True
 
     # ---- Actions ----
+    def _clear_conversion_cache(self) -> None:
+        if self.busy:
+            return
+        sz = get_cache_size_bytes()
+        if sz == 0:
+            messagebox.showinfo("Cache trống", "Hiện không có file tạm chuyển đổi nào trong cache.")
+            return
+        if messagebox.askyesno("Dọn cache chuyển đổi", f"Cache hiện chiếm {format_size(sz)}.\n\nXóa toàn bộ file đã chuyển đổi sẵn?"):
+            n = clear_cache()
+            self._log(f"Đã dọn cache chuyển đổi ({n} mục, giải phóng {format_size(sz)}).")
+
+    def _start_burn_existing_folder(self) -> None:
+        if self.busy:
+            return
+        if not self.drives:
+            messagebox.showerror("Không có ổ đĩa", "Không tìm thấy ổ ghi CD/DVD.")
+            return
+        folder = filedialog.askdirectory(title="Chọn thư mục có sẵn để ghi thẳng ra đĩa")
+        if not folder:
+            return
+        drive = self.drives[max(0, self.drive_combo.current())]
+        if self.current_media is not None and not self.current_media.is_writable:
+            messagebox.showerror("Đĩa không ghi được", "Hãy thay đĩa trống rồi bấm 'Kiểm tra đĩa trong ổ'!")
+            return
+        speed_label = self.speed_var.get()
+        speed_sectors = self.speed_map.get(speed_label, 0)
+        if not messagebox.askyesno(
+            "Xác nhận ghi từ thư mục sẵn",
+            f"Thư mục: {folder}\nỔ ghi: {drive.display_name}\nTốc độ: {speed_label}\n\nGhi thẳng (KHÔNG chuyển đổi lại)?",
+        ):
+            return
+        self._set_busy(True)
+
+        def worker() -> None:
+            try:
+                self._log(f"=== GHI THẲNG TỪ THƯ MỤC: {folder} ===")
+                burn_data_disc_imapi2(
+                    drive.index,
+                    Path(folder),
+                    volume_label=self.volume_label_var.get(),
+                    write_speed_sectors=speed_sectors or None,
+                    finalize=self.finalize_var.get(),
+                    verify=self.verify_var.get(),
+                    eject=self.eject_var.get(),
+                    log_cb=self._log,
+                    progress_cb=lambda pct, msg: (
+                        self._set_progress(pct, 100),
+                        self._set_stage(msg),
+                        self._set_status(msg),
+                    ),
+                    cancel_event=self.cancel_event,
+                )
+                self._set_progress(100, 100)
+                self._set_stage("HOÀN TẤT GHI ĐĨA TỪ THƯ MỤC!")
+                self.root.after(0, lambda: messagebox.showinfo("Thành công", "Đã ghi đĩa từ thư mục thành công!"))
+            except Exception as exc:
+                self._set_stage("Ghi đĩa thất bại — xem nhật ký bên dưới.")
+                self._log(f"LỖI: {exc}")
+                self.root.after(0, lambda: messagebox.showerror("Lỗi ghi đĩa", str(exc)))
+            finally:
+                self._set_busy(False)
+                self._set_status("Sẵn sàng.")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _start_burn_existing_iso(self) -> None:
+        if self.busy:
+            return
+        if not self.drives:
+            messagebox.showerror("Không có ổ đĩa", "Không tìm thấy ổ ghi CD/DVD.")
+            return
+        iso_file = filedialog.askopenfilename(
+            title="Chọn file .ISO để ghi thẳng ra đĩa",
+            filetypes=[("ISO image", "*.iso"), ("All files", "*.*")],
+        )
+        if not iso_file:
+            return
+        drive = self.drives[max(0, self.drive_combo.current())]
+        if self.current_media is not None and not self.current_media.is_writable:
+            messagebox.showerror("Đĩa không ghi được", "Hãy thay đĩa trống rồi bấm 'Kiểm tra đĩa trong ổ'!")
+            return
+        speed_label = self.speed_var.get()
+        speed_sectors = self.speed_map.get(speed_label, 0)
+        if not messagebox.askyesno(
+            "Xác nhận ghi file .ISO",
+            f"File ISO: {iso_file}\nỔ ghi: {drive.display_name}\nTốc độ: {speed_label}\n\nGhi thẳng file ISO ra đĩa ngay?",
+        ):
+            return
+        self._set_busy(True)
+
+        def worker() -> None:
+            try:
+                self._log(f"=== GHI THẲNG TỪ FILE ISO: {iso_file} ===")
+                burn_iso_disc_imapi2(
+                    drive.index,
+                    Path(iso_file),
+                    write_speed_sectors=speed_sectors or None,
+                    finalize=self.finalize_var.get(),
+                    verify=self.verify_var.get(),
+                    eject=self.eject_var.get(),
+                    log_cb=self._log,
+                    progress_cb=lambda pct, msg: (
+                        self._set_progress(pct, 100),
+                        self._set_stage(msg),
+                        self._set_status(msg),
+                    ),
+                    cancel_event=self.cancel_event,
+                )
+                self._set_progress(100, 100)
+                self._set_stage("HOÀN TẤT GHI FILE ISO!")
+                self.root.after(0, lambda: messagebox.showinfo("Thành công", "Đã ghi file ISO ra đĩa thành công!"))
+            except Exception as exc:
+                self._set_stage("Ghi ISO thất bại — xem nhật ký bên dưới.")
+                self._log(f"LỖI: {exc}")
+                self.root.after(0, lambda: messagebox.showerror("Lỗi ghi ISO", str(exc)))
+            finally:
+                self._set_busy(False)
+                self._set_status("Sẵn sàng.")
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _start_export_folder(self) -> None:
         if self.busy or not self._check_before_run(for_burn=False):
             return
@@ -1181,12 +1336,14 @@ class Mazda2DiscBurnerApp:
                     prefix_track_number=self.prefix_var.get(),
                     video_res_label=self.video_res_var.get(),
                     keep_mp4_original=self.keep_mp4_var.get(),
+                    keep_mp3_original=self.keep_mp3_var.get(),
                     log_cb=self._log,
                     progress_cb=lambda cur, tot, msg: (
                         self._set_progress(cur, tot),
                         self._set_stage(f"Bước 1/1 — {msg}"),
                         self._set_status(msg),
                     ),
+                    cancel_event=self.cancel_event,
                 )
                 self._set_stage("Hoàn tất xuất thư mục!")
                 self._log("=== XUẤT THƯ MỤC HOÀN TẤT ===")
@@ -1231,12 +1388,14 @@ class Mazda2DiscBurnerApp:
                     prefix_track_number=self.prefix_var.get(),
                     video_res_label=self.video_res_var.get(),
                     keep_mp4_original=self.keep_mp4_var.get(),
+                    keep_mp3_original=self.keep_mp3_var.get(),
                     log_cb=self._log,
                     progress_cb=lambda cur, tot, msg: (
                         self._set_progress(cur, tot),
                         self._set_stage(f"Bước 1/2 — {msg}"),
                         self._set_status(msg),
                     ),
+                    cancel_event=self.cancel_event,
                 )
                 create_data_iso_imapi2(
                     tmp_dir,
@@ -1329,12 +1488,14 @@ class Mazda2DiscBurnerApp:
                     prefix_track_number=self.prefix_var.get(),
                     video_res_label=self.video_res_var.get(),
                     keep_mp4_original=self.keep_mp4_var.get(),
+                    keep_mp3_original=self.keep_mp3_var.get(),
                     log_cb=self._log,
                     progress_cb=lambda cur, tot, msg: (
                         self._set_progress(cur, tot),
                         self._set_stage(f"Bước 1/2 — Chuyển đổi media: {msg}"),
                         self._set_status(msg),
                     ),
+                    cancel_event=self.cancel_event,
                 )
                 if self.cancel_event.is_set():
                     raise RuntimeError("Đã hủy trước khi ghi đĩa (đĩa chưa bị đụng đến!).")
