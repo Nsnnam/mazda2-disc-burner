@@ -16,6 +16,7 @@ from burner_imapi import (
     create_data_iso_imapi2,
     list_optical_drives,
 )
+from env_check import check_all_components, install_ffmpeg_winget
 from media_tools import (
     CD_AUDIO_MAX_SECONDS,
     CD_DATA_MAX_BYTES,
@@ -66,7 +67,8 @@ class Mazda2DiscBurnerApp:
         self._update_capacity()
 
         if not check_ffmpeg_available():
-            self._log("Cảnh báo: Chưa tìm thấy FFmpeg. Chế độ chuyển đổi MP3/MP4 sẽ cần cài FFmpeg (winget install Gyan.FFmpeg).")
+            self._log("Cảnh báo: Chưa tìm thấy FFmpeg. Bấm nút 'Kiểm tra / Cài đặt' ở góc trên phải để tự động cài đặt.")
+            self.root.after(450, self._prompt_missing_components)
 
     def _setup_style(self) -> None:
         style = ttk.Style()
@@ -82,12 +84,27 @@ class Mazda2DiscBurnerApp:
         # Header
         header = ttk.Frame(self.root, padding=(12, 10, 12, 4))
         header.pack(fill="x")
-        ttk.Label(header, text="Mazda 2 (2015) Disc Burner — MZD Connect Mod Edition", style="Header.TLabel").pack(anchor="w")
+        header_left = ttk.Frame(header)
+        header_left.pack(side="left", fill="x", expand=True)
+        ttk.Label(header_left, text="Mazda 2 (2015) Disc Burner — MZD Connect Mod Edition", style="Header.TLabel").pack(anchor="w")
         ttk.Label(
-            header,
+            header_left,
             text="Tối ưu & ghi MP3 + video MP4 cho Mazda Connect đã mod (Video Player) — Hỗ trợ CD-R/RW, DVD-R/RW, file .ISO và xuất USB",
             style="Sub.TLabel",
         ).pack(anchor="w", pady=(2, 0))
+
+        header_right = ttk.Frame(header)
+        header_right.pack(side="right", anchor="ne", pady=(2, 0))
+        ttk.Button(
+            header_right,
+            text="Kiểm tra / Cài đặt",
+            command=self._open_env_dialog,
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
+            header_right,
+            text="Hướng dẫn sử dụng",
+            command=self._open_guide_dialog,
+        ).pack(side="left")
 
         # Tip banner
         tip_frame = tk.Frame(self.root, bg="#ecfdf5", bd=1, relief="solid", highlightbackground="#10b981")
@@ -339,6 +356,147 @@ class Mazda2DiscBurnerApp:
                 self.btn_iso.configure(state="normal")
         self._refresh_tree()
         self._update_capacity()
+
+    def _prompt_missing_components(self) -> None:
+        ans = messagebox.askyesno(
+            "Phát hiện thiếu thành phần",
+            "Máy tính chưa cài đặt FFmpeg / FFprobe (cần thiết để chuyển đổi MP3 và tối ưu video MP4 cho Mazda Connect).\n\n"
+            "Bạn có muốn mở trình Kiểm tra & Tự động cài đặt ngay bây giờ không?",
+        )
+        if ans:
+            self._open_env_dialog(auto_start_if_missing=True)
+
+    def _open_env_dialog(self, auto_start_if_missing: bool = False) -> None:
+        win = tk.Toplevel(self.root)
+        win.title("Kiểm tra & Tự động cài đặt thành phần")
+        win.geometry("680x440")
+        win.transient(self.root)
+        win.grab_set()
+
+        ttk.Label(
+            win,
+            text="Trạng thái các thành phần trên máy tính",
+            font=("Segoe UI", 12, "bold"),
+        ).pack(anchor="w", padx=12, pady=(12, 4))
+
+        tree = ttk.Treeview(win, columns=("name", "status", "detail"), show="headings", height=5)
+        tree.heading("name", text="Thành phần")
+        tree.heading("status", text="Trạng thái")
+        tree.heading("detail", text="Chi tiết")
+        tree.column("name", width=250, anchor="w")
+        tree.column("status", width=105, anchor="center", stretch=False)
+        tree.column("detail", width=290, anchor="w")
+        tree.pack(fill="x", padx=12, pady=4)
+
+        log_box = tk.Text(win, height=11, font=("Consolas", 9), state="disabled", bg="#f8fafc")
+        log_box.pack(fill="both", expand=True, padx=12, pady=(6, 6))
+
+        def dlog(msg: str) -> None:
+            def _a() -> None:
+                log_box.configure(state="normal")
+                log_box.insert("end", msg + "\n")
+                log_box.see("end")
+                log_box.configure(state="disabled")
+            win.after(0, _a)
+
+        btn_row = ttk.Frame(win)
+        btn_row.pack(fill="x", padx=12, pady=(0, 12))
+
+        btn_install = ttk.Button(btn_row, text="Tự động cài thành phần còn thiếu", style="Primary.TButton")
+        btn_recheck = ttk.Button(btn_row, text="Kiểm tra lại")
+        btn_close = ttk.Button(btn_row, text="Đóng", command=win.destroy)
+        btn_install.pack(side="left", padx=(0, 8))
+        btn_recheck.pack(side="left")
+        btn_close.pack(side="right")
+
+        state_holder = {"installing": False, "missing_ffmpeg": False}
+
+        def refresh() -> None:
+            tree.delete(*tree.get_children())
+            statuses = check_all_components()
+            missing_ff = False
+            for st in statuses:
+                badge = "Đã cài" if st.installed else "Thiếu"
+                tree.insert("", "end", values=(st.name, badge, st.detail))
+                if st.key in ("ffmpeg", "ffprobe") and not st.installed:
+                    missing_ff = True
+            state_holder["missing_ffmpeg"] = missing_ff
+            if missing_ff:
+                btn_install.configure(state="normal" if not state_holder["installing"] else "disabled")
+                dlog("Phát hiện thiếu FFmpeg/FFprobe. Bấm 'Tự động cài thành phần còn thiếu' để cài qua WinGet.")
+            else:
+                btn_install.configure(state="disabled")
+                dlog("Tất cả thành phần cần thiết đã sẵn sàng!")
+
+        def do_install() -> None:
+            if state_holder["installing"]:
+                return
+            state_holder["installing"] = True
+            btn_install.configure(state="disabled")
+            btn_recheck.configure(state="disabled")
+            dlog("=== Bắt đầu tự động cài FFmpeg qua WinGet ===")
+
+            def worker() -> None:
+                ok = install_ffmpeg_winget(log_cb=dlog)
+                def finish() -> None:
+                    state_holder["installing"] = False
+                    btn_recheck.configure(state="normal")
+                    refresh()
+                    if ok:
+                        self._log("Đã tự động cài đặt FFmpeg thành công!")
+                        messagebox.showinfo("Hoàn tất", "Đã cài đặt FFmpeg/FFprobe thành công! Bạn có thể sử dụng ngay.", parent=win)
+                win.after(0, finish)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        btn_install.configure(command=do_install)
+        btn_recheck.configure(command=refresh)
+        refresh()
+        if auto_start_if_missing and state_holder["missing_ffmpeg"]:
+            win.after(300, do_install)
+
+    def _open_guide_dialog(self) -> None:
+        win = tk.Toplevel(self.root)
+        win.title("Hướng dẫn sử dụng — Mazda 2 (2015) Disc Burner")
+        win.geometry("760x560")
+        win.transient(self.root)
+
+        guide = tk.Text(win, wrap="word", font=("Segoe UI", 10), padx=14, pady=12, bg="#ffffff")
+        vsb = ttk.Scrollbar(win, orient="vertical", command=guide.yview)
+        guide.configure(yscrollcommand=vsb.set)
+        guide.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="right", fill="y")
+
+        content = (
+            "HƯỚNG DẪN SỬ DỤNG NHANH\n"
+            "============================================================\n\n"
+            "1. CÁC CHẾ ĐỘ ĐĨA / MEDIA\n"
+            "• CD/DVD/USB MP3 + MP4 (Mazda Connect đã mod) [Mặc định]:\n"
+            "  - Video (.mp4, .mkv, .avi, .mov...) được tối ưu về H.264 Main L3.1 + yuv420p + AAC 44.1kHz + faststart.\n"
+            "  - Nên chọn độ phân giải 800x480 (đúng màn hình 7\" MZD Connect) để chạy mượt, không giật hình.\n"
+            "  - Nhạc (.mp3, .flac, .m4a, .wav...) chuyển về MP3 CBR 44.1kHz Stereo kèm ID3v2.3.\n"
+            "  - Tích chọn 'Giữ nguyên file .MP4 gốc' nếu video đã chuẩn sẵn để xuất nhanh hơn.\n\n"
+            "• Đĩa CD nhạc MP3:\n"
+            "  - Chuyển toàn bộ file (kể cả video MP4) thành nhạc MP3 chuẩn đầu CD xe.\n\n"
+            "• Đĩa Audio CD chuẩn (CD-DA, tối đa 80 phút):\n"
+            "  - Ghi theo chuẩn Track-At-Once bằng Windows IMAPI2, mọi đầu CD ô tô đều đọc được.\n\n"
+            "• Đĩa Data CD/DVD (giữ nguyên file gốc):\n"
+            "  - Sao chép nguyên trạng file không chuyển đổi.\n\n"
+            "2. LƯU Ý PHẦN CỨNG XE MAZDA 2 (2015)\n"
+            "• Ổ đĩa zin theo xe chỉ đọc được CD-R / CD-RW (~700 MB).\n"
+            "• Nếu muốn chứa nhiều video MP4 dung lượng lớn:\n"
+            "  - Cách 1 (khuyên dùng cho MZD Connect đã mod): Bấm 'Xuất thư mục chuẩn Mazda (USB/Chép tay)' rồi chép vào USB FAT32 cắm vào xe.\n"
+            "  - Cách 2: Nếu xe đã nâng cấp đầu DVD, chọn đĩa trắng DVD-R (~4.37 GB) rồi bấm 'Ghi trực tiếp ra đĩa CD/DVD'.\n\n"
+            "3. KHI MÁY TÍNH CHƯA CÓ Ổ GHI ĐĨA HOẶC CHƯA CÓ FFMPEG\n"
+            "• Bấm 'Kiểm tra / Cài đặt' ở góc trên phải để app tự kiểm tra và tự động cài FFmpeg/FFprobe qua WinGet.\n"
+            "• Nếu máy không có ổ ghi CD/DVD vật lý, hãy dùng nút 'Tạo file .ISO' rồi mang sang máy có ổ ghi (nhấp chuột phải file .ISO -> Burn disc image).\n\n"
+            "4. MẸO ĐỂ ĐẦU XE HIỂN THỊ ĐẸP & ỔN ĐỊNH\n"
+            "• Nên bật 'Cân bằng âm lượng (loudnorm)' để các bài hát to/nhỏ đồng đều khi lái xe.\n"
+            "• Nên bật 'Bỏ dấu tiếng Việt ở tên file' để tránh lỗi ký tự lạ trên đầu đĩa.\n"
+            "• Nên bật 'Đánh số thứ tự (01 -, 02 -)' để giữ đúng thứ tự phát nhạc/video.\n"
+        )
+        guide.insert("1.0", content)
+        guide.configure(state="disabled")
 
     def _refresh_drives(self) -> None:
         self.drives = list_optical_drives()

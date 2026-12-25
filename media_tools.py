@@ -39,7 +39,14 @@ VIDEO_RES_OPTIONS = {
 
 
 def find_tool(name: str) -> str:
-    """Find ffmpeg/ffprobe next to the executable, in PATH, or common install paths."""
+    """Find ffmpeg/ffprobe next to the executable, in PATH, or WinGet packages."""
+    try:
+        from env_check import find_media_tool
+        found = find_media_tool(name)
+        if found:
+            return found
+    except Exception:
+        pass
     exe_name = f"{name}.exe" if os.name == "nt" else name
     if getattr(sys, "frozen", False):
         local = Path(sys.executable).resolve().parent / exe_name
